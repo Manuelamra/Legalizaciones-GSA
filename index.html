@@ -51,6 +51,12 @@ article button{width:auto;min-height:36px}
 <h2>Mis registros</h2>
 <div id="lista"></div>
 
+<h2>Envío automático a la oficina</h2>
+<p id="estado" role="status"></p>
+<label>Enlace de la oficina <input id="url" type="url"></label>
+<label>Clave <input id="clave"></label>
+<button class="sec" id="sync">Enviar pendientes ahora</button>
+
 <h2>Entregar</h2>
 <button id="enviar">Enviar reporte</button>
 <button class="sec" id="bajar">Descargar reporte</button>
@@ -61,7 +67,7 @@ const $=id=>document.getElementById(id);
 const plata=n=>'$'+Number(n).toLocaleString('es-CO');
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const iso=d=>new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,10);
-let db, datos=[];
+let db, datos=[], pendientes=[], enviando=false;
 
 const abrir=indexedDB.open('gastos',1);
 abrir.onupgradeneeded=()=>abrir.result.createObjectStore('r',{keyPath:'id'});
@@ -77,7 +83,7 @@ function tx(accion,listo){
 }
 function cargar(){
   const q=db.transaction('r').objectStore('r').getAll();
-  q.onsuccess=()=>{datos=q.result.sort((a,b)=>a.fecha.localeCompare(b.fecha));pintar()};
+  q.onsuccess=()=>{datos=q.result.filter(r=>!r.borrado).sort((a,b)=>a.fecha.localeCompare(b.fecha));pendientes=q.result.filter(r=>!r.sync);pintar();estado();sincronizar()};
 }
 function pintar(){
   const gasto=datos.reduce((s,r)=>s+r.valor,0), saldo=(+$('anticipo').value||0)-gasto;
@@ -94,7 +100,7 @@ function pintar(){
   for(const r of datos){
     const a=document.createElement('article');
     a.innerHTML=(r.foto?`<img src="${r.foto}" alt="Factura">`:'')+`<div>${r.fecha}, ${esc(r.cat)}<br><b>${plata(r.valor)}</b> ${esc(r.prov)}<br>${r.foto||r.cat==='Sin gastos'?'':'Sin foto<br>'}<button class="sec">Eliminar</button></div>`;
-    a.querySelector('button').onclick=()=>{if(confirm('¿Eliminar este registro?'))tx(s=>s.delete(r.id),cargar)};
+    a.querySelector('button').onclick=()=>{if(confirm('¿Eliminar este registro?'))tx(s=>$('url').value?s.put({...r,borrado:true,sync:false}):s.delete(r.id),cargar)};
     $('lista').append(a);
   }
 }
@@ -122,6 +128,37 @@ $('sin').onclick=()=>{
   tx(s=>s.put({id:Date.now(),fecha:f,cat:'Sin gastos',valor:0,prov:'',nit:'',num:'',foto:''}),cargar);
 };
 
+function estado(msg){
+  $('estado').textContent=msg||(!$('url').value?'Apagado. Usa "Enviar reporte".':pendientes.length?'Pendientes por enviar: '+pendientes.length:'Todo está enviado.');
+}
+let equipo=localStorage.getItem('equipo');
+if(!equipo){equipo=Math.random().toString(36).slice(2,8);localStorage.setItem('equipo',equipo)}
+async function sincronizar(){
+  if(enviando||!db||!$('url').value||!pendientes.length||!navigator.onLine)return;
+  if(!$('nombre').value.trim())return estado('Escribe tu nombre para poder enviar.');
+  enviando=true;
+  let error='';
+  for(const r of [...pendientes]){
+    try{
+      const res=await fetch($('url').value.trim(),{method:'POST',body:JSON.stringify({...r,uid:equipo+'-'+r.id,nombre:$('nombre').value,clave:$('clave').value})});
+      const j=await res.json();
+      if(!j.ok)throw new Error(j.error);
+    }catch(e){error='No se pudo enviar. Revisa señal, enlace y clave. Se reintentará.';break}
+    await new Promise(ok=>tx(s=>{
+      const q=s.get(r.id);
+      q.onsuccess=()=>{const a=q.result;if(!a)return;
+        if(a.borrado&&r.borrado)s.delete(a.id);
+        else if(!a.borrado)s.put({...a,sync:true})};
+    },ok));
+  }
+  enviando=false;
+  if(error)return estado(error);
+  cargar();
+}
+$('sync').onclick=()=>{estado(navigator.onLine?'Enviando...':'Sin señal.');sincronizar()};
+addEventListener('online',sincronizar);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)sincronizar()});
+
 function archivos(){
   const q=v=>{v=String(v);if(/^[=+\-@]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'};
   const filas=[['Trabajador','Fecha','Categoría','Valor','Proveedor','NIT','Factura','Con foto'],
@@ -144,10 +181,10 @@ $('enviar').onclick=async()=>{
   else{bajar();alert('Se descargó el reporte. Adjúntalo en WhatsApp o correo.')}
 };
 $('borrar').onclick=()=>{
-  if(prompt('Esto borra todo. Entrega el reporte antes. Escribe BORRAR para continuar.')!=='BORRAR')return;
+  if(prompt((pendientes.length&&$('url').value?'HAY '+pendientes.length+' SIN ENVIAR. ':'')+'Esto borra todo. Entrega el reporte antes. Escribe BORRAR para continuar.')!=='BORRAR')return;
   tx(s=>s.clear(),()=>{$('inicio').value=$('anticipo').value='';localStorage.removeItem('inicio');localStorage.removeItem('anticipo');cargar()});
 };
-for(const id of ['nombre','inicio','anticipo']){
+for(const id of ['nombre','inicio','anticipo','url','clave']){
   $(id).value=localStorage.getItem(id)||'';
   $(id).oninput=()=>{localStorage.setItem(id,$(id).value);if(db)pintar()};
 }
